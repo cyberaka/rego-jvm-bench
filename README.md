@@ -21,7 +21,7 @@ Invented policy (10 rules, one built-in family each), 80 KB data, 12,770 fixture
 |---|---|---|---|
 | **A** Go + OPA library | reference | 230 / 345 / 862 µs | ~51 MiB |
 | **B** Java + OPA wasm (compiled) | **100%** (fresh build) | 53 / 119 / 174 µs | ~444 MiB; `-Xmx` can't cap it |
-| **D** Java core + OPA server | **100%** | 487 / 797 / 1,299 µs | ~290 MiB default; **~190 MiB** with `-Xmx64m -XX:+UseSerialGC`; ~138 MiB C1-only (+12% p50) |
+| **D** Java core + OPA server | **100%** | 487 / 797 / 1,299 µs | ~320 MiB default (JVM ~280 + OPA ~40); **~185–190 MiB** with `-Xmx64m -XX:+UseSerialGC`; ~138–140 MiB C1-only (+12% p50) |
 | **D.native** Java core (native image) + OPA server | **100%** | 526 / 821 / 1,399 µs (median of 3) | ~171 MiB default; **~89 MiB** with `-Xmx64m`; **~80 MiB** with `-Xmx32m` (~113 ms boot; GraalVM CE 25.0.1) |
 
 What this says:
