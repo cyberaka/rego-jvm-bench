@@ -10,9 +10,23 @@ plugins {
     java
 }
 
+// Maven repository override. If -PmavenRepoUrl=<url> is passed on the
+// command line, or MAVEN_REPO_URL=<url> is set in the environment, every
+// subproject resolves dependencies from that URL instead of Maven Central.
+// Useful behind a corporate proxy or an internal mirror. Default stays
+// mavenCentral(). No credentials are hardcoded; callers that need auth
+// supply it via standard Gradle properties (-PrepoUser=..., -PrepoPass=...)
+// or ~/.gradle/gradle.properties on the build machine.
+val mavenRepoUrl: String? = (findProperty("mavenRepoUrl") as String?)
+        ?: System.getenv("MAVEN_REPO_URL")
+
 allprojects {
     repositories {
-        mavenCentral()
+        if (mavenRepoUrl != null) {
+            maven { url = uri(mavenRepoUrl) }
+        } else {
+            mavenCentral()
+        }
     }
 }
 
