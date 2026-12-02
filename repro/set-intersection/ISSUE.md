@@ -1,8 +1,28 @@
 # Draft issue: Endive / opa-java-wasm diverges from OPA reference wasm on aggregated-rule entrypoint
 
-**Not filed yet.** Draft text for an upstream report.
-Target repo would be either `bytecodealliance/endive` or `open-policy-agent/opa-java-wasm`
-once it is clear which project is at fault.
+> **WITHDRAWN — NOT AN UPSTREAM BUG.** The 987-mismatch finding this draft
+> report was going to raise against Endive / opa-java-wasm was traced to
+> a stale `build/policy.wasm` on the spike machine: B was evaluating a
+> wasm compiled from the pre-fix rule-8 rego (commit `120bb23`, old r8
+> body: `allowed := session.allowed_personas & {"press"}`, `array & set`
+> on raw JSON arrays), while A was evaluating the fixed rego source
+> (commit `ec5d303` onwards, r8 rewritten to use set comprehension on
+> both sides). A reads `.rego` directly through `rego.PreparedEvalQuery`
+> and recompiles per process, so it is always fresh; B loads the
+> pre-compiled artifact once, so stale artifacts persist.
+>
+> Rebuilding the wasm from the current rego and re-running B produces B
+> ≡ A on all 12,770 fixtures. The step-6 "aggregation divergence" in
+> the ladder was the same symptom at the `harborlight/decision`
+> entrypoint, which also depends on the stale r8 body through
+> `allowed_rules`.
+>
+> This draft is retained as the paper trail for the wrong hypothesis.
+> See `../../docs/RESULTS.md` §1 for the final root cause, and
+> `policy/build.sh` for the staleness guard that would have caught
+> this at build time. **Nothing below here was ever filed.** All the
+> hypotheses listed (Endive codegen variance, opa-java-wasm eval
+> context, memory-dump test needed) are superseded.
 
 ---
 

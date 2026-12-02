@@ -1,15 +1,20 @@
-# Set-intersection divergence — root cause ladder
+# Set-intersection divergence — root cause ladder (WITHDRAWN)
+
+> **Withdrawn.** The divergence this ladder was narrowing turned out to
+> be a stale `build/policy.wasm` on the spike machine, not an Endive /
+> opa-java-wasm bug. Rebuilding the wasm from the current rego and
+> re-running B closes the gap byte-for-byte on all 12,770 fixtures. See
+> `../../docs/RESULTS.md` §1 for the full root cause, and `ISSUE.md`
+> for the withdrawal banner on the draft upstream report.
+>
+> The ladder is preserved below as the paper trail. Everything it
+> narrowed toward (step-6-only failure, ruled out codegen / state /
+> host-sprintf, Endive 1.3.0 reproduction) was consistent with the
+> stale-wasm symptom, since step 6 used the stale `build/policy.wasm`
+> while steps 1–5 each compiled their own fresh wasm per entrypoint.
 
 Each step reduces the surface area to find where the divergence first appears.
-Only step 6 failed in the original spike run. See `ISSUE.md` for a draft
-upstream bug report.
-
-**On this commit, step 6 no longer reproduces.** A from-scratch run of the
-ladder against a freshly built `policy.wasm` and an r8-matching input returns
-`allow:true, allowed_rules:["r8_press_permissions"]` under both Endive modes,
-matching OPA's reference. The ladder is kept as the investigation record;
-if the divergence resurfaces, this is where to re-anchor the narrowing.
-See `../../docs/RESULTS.md` §1 and §9 for the full note.
+Only step 6 failed in the original spike run.
 
 ## Files
 

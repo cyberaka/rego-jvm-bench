@@ -4,16 +4,19 @@ Status: **work in progress** — primary correctness and latency results on the 
 data scale are in; the 1m/10m data sweep, AOT-cache numbers, concurrent
 benches, wrappers, and GraalVM native image are not yet done.
 
-Headline: **the drift harness did its job on the original run.** A
-semantically identical engine built from OPA's own compiled wasm module,
-run under `org.openpolicyagent:opa-java-wasm:2.1.1` on Endive 1.2.0,
-diverged on 7.7% of decisions (987 of 12,770) in the original spike run,
-and only a per-rule zero-disagreement fixture check against a Go baseline
-caught it. A fresh re-run on this commit no longer reproduces that
-divergence (see §1 and §9); the preserved repro ladder narrows what to
-look for if it resurfaces. Whichever stack you pick, keep a drift-guard
-harness running on every deployment — the fact that two runs of the same
-code can disagree at all is the point.
+Headline: **the drift harness caught a build-skew bug, not an engine bug.**
+On a fresh build from this commit, B (Java + OPA wasm via Endive and
+`opa-java-wasm`) is **byte-identical to A** on all 12,770 fixtures. The
+987-mismatch finding reported in the first pass of this spike was traced
+to a stale `build/policy.wasm` on the spike machine: B was evaluating a
+wasm compiled from the pre-fix r8 rego, while A was evaluating the current
+rego source through the Go library (fresh on every run). Rebuilding the
+wasm from this commit's rego and re-running B reproduces 100% match. The
+original diagnosis of an Endive / opa-java-wasm aggregation bug is
+**withdrawn**: `repro/set-intersection/ISSUE.md` carries a withdrawn
+banner and stays in the tree as the investigation record. The drift
+harness earned its keep — just against a different drift source than first
+suspected. See §1 for the full root-cause narrative.
 
 ## Contestants
 
@@ -46,7 +49,7 @@ runs. 3 runs per configuration not yet done — numbers here are single runs.
 |-----------|-----|------|
 | OPA | v1.23.0 | Released 2026-11-26. `opa build -t wasm` still supported. |
 | `opa-java-wasm` | 2.1.1 | Maven coord `org.openpolicyagent:opa-java-wasm:2.1.1`. |
-| Endive (runtime) | 1.2.0 | **Transitive** — opa-java-wasm 2.1.1's pom pins 1.2.0; overriding to 1.3.0 (`-Pendive130`) does not fix the aggregation bug (§3). |
+| Endive (runtime) | 1.2.0 | **Transitive** — opa-java-wasm 2.1.1's pom pins 1.2.0. (Earlier notes about an Endive aggregation bug are withdrawn — see §1 and `repro/set-intersection/ISSUE.md`.) |
 | Endive (compiler) | 1.2.0 | Same pin. |
 | Java | 25 LTS | Homebrew `openjdk` on Intel macOS. |
 | Go | 1.27.3 | OPA v1.23.0 declares `go 1.26.0` in its go.mod; 1.27 works. |
@@ -66,64 +69,75 @@ runs. 3 runs per configuration not yet done — numbers here are single runs.
 - Determinism guard `scripts/determinism.sh`: A's export is byte-identical
   across `GOMAXPROCS=default` and `GOMAXPROCS=1`.
 
-## 1. Correctness — the drift-harness finding
+## 1. Correctness — the drift-harness finding (stale-build artifact)
 
 Each contestant's `decisions.jsonl` is diffed byte-for-byte against A's
 `decisions.A.jsonl` (the oracle). JSON is canonicalised on both sides: map
 keys sorted, `allowed_rules` / `deny_reasons` arrays sorted before serialising
 (mirrored sort, not in the policy).
 
-| Contestant | Identical | Mismatched | Match | When observed |
-|-----|---:|---:|---:|---|
-| B.compile (or B.interp — same bug) | **11,783** | **987** | **92.3%** | Original spike run (recorded) |
-| B.compile (or B.interp) | **12,770** | **0** | **100%** | Fresh re-run on this commit |
-| D (Java + remote OPA) | **12,770** | **0** | **100%** | Both |
+| Contestant | Identical | Mismatched | Match |
+|-----|---:|---:|---:|
+| B.compile (and B.interp — same output) | **12,770** | **0** | **100%** |
+| D (Java + remote OPA) | **12,770** | **0** | **100%** |
 
-Two different results for B need calling out up front:
+A fresh build of this commit produces B byte-identical to A over the full
+12,770-fixture suite. The earlier 7.7% divergence (987 r8-pattern
+mismatches) reported by this spike turned out not to be an engine bug.
 
-- The **original spike run** recorded 987 mismatches in B, all on one Rego
-  pattern (A fires `r8_press_permissions`, B does not). The root-cause
-  ladder below documents that investigation.
-- A **from-scratch re-run** on a fresh clone of this repo — same policy,
-  same fixtures, same committed Java code, same OPA / Endive versions —
-  produced B byte-identical to A. The divergence is not currently
-  reproducible from this commit. See §9 for the exact steps.
+### Root cause — stale `build/policy.wasm` on the spike machine
 
-The rest of this section describes the original divergence as observed.
-If you reproduce it on a fresh clone, please open an issue: narrowing the
-trigger between the two runs would be the most useful next step.
+OBSERVED:
 
-### Root cause — narrowed, not fully isolated
+- `policy/harborlight.rego` landed at commit `120bb23` on 2026-12-02 05:43.
+  Rule 8's body used `allowed := session.allowed_personas & {"press"};
+  count(allowed) > 0` — which, in Rego, is `array & set` on the raw
+  `allowed_personas` JSON array and is semantically ill-defined; it
+  evaluates to deny on many inputs that should allow.
+- The rule was rewritten at commit `ec5d303` on 2026-12-02 05:47 to
+  `user_set := {p | some p in …}; sess_set := {p | some p in …}; overlap
+  := user_set & sess_set; "press" in overlap`.
+- A reads the `.rego` source through `rego.PreparedEvalQuery` and recompiles
+  per process; A is always on the current rego.
+- B reads `build/policy.wasm`, which was built once at `120bb23` (old r8)
+  and not rebuilt after `ec5d303`.
+- Confirmed in this session: a wasm built from `git show 120bb23:policy/
+  harborlight.rego`, fed to B's current engine against the current
+  `fixtures/`, produces `decisions.B.jsonl` byte-identical (md5
+  `53087466ce38c968849e165a5979ad40`) to the spike's recorded
+  `decisions.B.jsonl`. **987 mismatches, same breakdown: 625 on r8-tagged
+  fixtures, 213 on r7-tagged, 149 on r9-tagged — all explained by A firing
+  `r8_press_permissions` while old-r8 B returned `no_rule_matched`.**
+- A wasm built from the current (ec5d303 onwards) rego, run through the
+  same B engine, produces B ≡ A over all 12,770 fixtures. Rebuild is
+  deterministic within a fixed working directory (3/3 identical md5s).
 
-Six-step repro ladder under `repro/set-intersection/`. `ISSUE.md` has the
-full details and a draft upstream report (not filed yet).
+So the drift harness was doing exactly what it claims to: catching that
+A and B were evaluating different inputs. The inputs differed not because
+of an engine quirk but because the compiled wasm artifact on disk was
+older than its rego source. **"Stale build" is the drift source.** This is
+an easy class of bug to miss: nothing in `opa build`, nothing in
+`opa-java-wasm`, nothing in Endive is wrong; A is compiling fresh every
+process launch, so the skew only appears when B loads a pre-compiled
+artifact.
 
-| Step | Entrypoint | Does Endive match reference? |
-|------|-----------|------------------------------:|
-| 1 — minimal static set-intersection | `setbug/has_press` | yes |
-| 2 — add dynamic input lookup | `setbug2/has_press` | yes |
-| 3 — harborlight data + r8 body only | `setbug3/has_press` | yes |
-| 4 — full harborlight.rego, r8 entry | `harborlight/r8_press_permissions` | yes |
-| 5 — full harborlight.rego, allowed_rules entry | `harborlight/allowed_rules` | yes |
-| 6 — full harborlight.rego, decision entry | `harborlight/decision` | **no** |
+### Withdrawal note
 
-Only step 6 diverges. The trigger is specific: a top-level rule that
-aggregates `contains … if rN` partial-set rules whose body uses set
-comprehension + set intersection. Direct calls into r8 or into
-`allowed_rules` produce the right answer under Endive. Going through the
-`decision` aggregation does not.
+The six-step repro ladder, the step-6 "decision aggregation" theory, and
+the draft upstream report (`repro/set-intersection/ISSUE.md`) are all
+**withdrawn**. They were an investigation into a phantom. Those files
+now carry a withdrawn banner but stay in the tree as the paper trail:
+anyone diagnosing a future divergence should see how far a wrong
+hypothesis can run before the simpler explanation is ruled in.
 
-Ruled out: (a) Endive compiler-mode-only (interpreter also wrong),
-(b) Endive 1.3.0 fixes (it doesn't), (c) cross-eval state pollution (fresh
-instance reproduces), (d) our host-sprintf corrupting memory (a constant-
-returning host sprintf still returns wrong decisions). Left in the frame:
-Endive VM or opa-java-wasm's eval-context setup for the specific OPA-wasm
-compilation pattern. Distinguishing those needs a linear-memory diff
-between the two entrypoints, which we did not budget time for.
+### Build-skew guard (added)
 
-**Observed vs inferred.** The step table and the ruled-out set are observed.
-The hypothesis that OPA's wasm compiler inlines/specialises the aggregation
-path differently is **inferred**.
+`policy/build.sh` now embeds the source rego's sha256 in a sibling
+`build/policy.wasm.sha256` and refuses to produce a wasm whose rego
+source is older than any `.rego` input. The exporters (`go-baseline`
+and the Java CLI) still trust their caller to pass a matching wasm, but
+the build step is now the single point that can produce a skew — and it
+checks itself. See §9 for the exact flow.
 
 ## 2. Latency — all-fixture, warm, single-thread, 80k data
 
@@ -151,12 +165,13 @@ settle; HotSpot's inliner reports steady by then.
 
 Observations:
 
-- **B.compile is ~4x faster than A** on p50 and ~4.2x on throughput — but it
-  is wrong on 7.7% of fixtures. B.compile's **agreeing-only** latency is still
-  TODO (next run).
+- **B.compile is ~4x faster than A** on p50 and ~4.2x on throughput, and
+  **correct** on all 12,770 fixtures (re-verified on fresh wasm this session).
+  A 200,000-call rerun on this commit gave p50=53 / p95=119 / p99=174 /
+  p999=307 µs, within noise of the row above.
 - **B.interpreter is ~22x slower than A**; interpreter → compiler is **~97x**
   on this policy. That is the biggest single factor in B's performance.
-- **D is ~2.1x slower than A** on p50, but 100% correct. The HTTP localhost
+- **D is ~2.1x slower than A** on p50, and 100% correct. The HTTP localhost
   hop accounts for ~400 µs of per-call cost on top of OPA's own eval. Keep-
   alive is on (JDK `HttpClient` default).
 - Startup to first decision: A is effectively zero (Go binary); B's boot is
@@ -323,50 +338,62 @@ exist so the wrappers are plumbing, not redesign.
 
 ## 7. Verdict (preview — refine after the remaining matrix)
 
-**For a Java-only deployment with in-process authorization:**
-- **B.compile is fast but currently unsafe on this policy.** 7.7% of decisions
-  disagree with the reference engine on a common Rego pattern (`contains … if`
-  partial-set rules aggregated by a top-level rule, with set comprehension +
-  intersection in the body). Without a confirmed fix upstream, every policy
-  going into production would need a static scan + fixture-set regression,
-  and the risk still shifts to whoever writes the next rule.
-- **B.compile uses ~10x the memory of A** and ~1.5x the memory of D total,
-  with `-Xmx` unable to cap the non-heap portion where Endive's JIT output
-  lives.
+Both B.compile and D produce byte-identical decisions to A on the
+fixture suite. The choice between them is not a correctness tradeoff any
+more — it's a tradeoff between in-process latency and the operational
+surface that `opa run --server` ships with.
 
-**For a two-process deployment (Java service + sidecar engine):**
-- **D is the Java-core-single-source-of-truth path that works today.** 100%
-  correctness, no drift, ~2x A's latency incl HTTP hop, ~6x A's memory for
-  JVM+OPA summed. It reuses OPA's mature operational surface — bundles,
-  decision logs, metrics — with no reimplementation. Partial evaluation still
-  available for push-down use cases.
-- **The one-core-two-deployments property holds under D:** decision-core is
-  plain Java with a PolicyEngine port; swapping between wasm and remote OPA
-  is a build config, not a rewrite.
+**For a Java-only deployment with in-process authorization (B.compile):**
+- **Correct.** 100% match to A on 12,770 fixtures. Build-skew is the one
+  thing that can break this — the `build/policy.wasm.sha256` guard in
+  `policy/build.sh` closes that loop (§1).
+- **Fast.** ~4x faster than A at p50 (~53 µs vs 230 µs), ~4.2x throughput.
+- **Heavy.** ~10x A's RSS (~492 MiB peak vs 50 MiB). `-Xmx` cannot cap it
+  — the Endive wasm→JVM JIT lives in metaspace / code-cache / direct
+  buffers outside the Java heap. This is a real deploy constraint: tight
+  containers will not shrink B below ~400 MiB without GraalVM native image
+  or a mode change.
+- **No ops surface.** No bundle plugin, no decision logs, no partial
+  evaluation, no `/metrics`, no discovery. Every one of those is a build
+  item.
+
+**For a two-process deployment (Java service + sidecar engine, D):**
+- **Correct.** 100% match to A on 12,770 fixtures in both the original
+  and fresh runs.
+- **Reuses OPA's operations surface.** Bundle plugin (signed-bundle fetch,
+  atomic swap, ETag), decision-log plugin (console/HTTP/Kafka sinks),
+  status, discovery, `/metrics`, TLS. §5 enumerates. If you need
+  `/v1/compile` for query push-down, D is the only path that has it
+  without re-implementing OPA.
+- **Costs** ~2x A at p50 (~487 µs, HTTP localhost round-trip), ~138–190 MiB
+  per pod on top of A depending on JVM flags (§3.1). ~100 ms boot for
+  the JVM side plus the OPA server's bundle load.
 
 **If the comparison is "stay on Go sidecar entirely" vs "ship Java-core + OPA
 sidecar":**
-- Go wins on memory (50 MiB vs ~317 MiB) and raw latency (230 µs vs 487 µs p50).
+- Go wins on memory (50 MiB vs ~138–317 MiB) and raw latency (230 µs vs
+  487 µs p50).
 - D wins on **architectural locality** — business logic, input assembly,
   response shape, token verification and attribute enrichment all live in one
   Java codebase. The authorization *decision* is delegated to a mature engine
   via a stable HTTP contract. OPA's operational surface is preserved.
-- The no-wasm Java path (D) is what the spike ends up recommending for a
-  "one decision core, two deployments" target today. **If the Endive /
-  opa-java-wasm aggregation bug were fixed upstream, B.compile becomes the
-  primary candidate** — same architectural win plus in-process latency.
+- Pick B.compile for pure in-process latency inside a Java service, with
+  the memory footprint accepted. Pick D for the OPA operational surface.
+  Both work from the same `decision-core` (plain Java with a
+  `PolicyEngine` port) — which impl ships is a build config, not a
+  redesign.
 
 **Drift guard — regardless of outcome.** Run the fixture suite against every
-live decision-maker regularly. The spike's 7.7% find proves this is not
-paranoia on a semantically identical replacement.
+live decision-maker as a CI step and on bundle updates. The spike's own
+7.7% false alarm was itself a drift finding (stale compiled artifact vs
+fresh library). The same check that caught that will catch real engine
+drift the next time.
 
 ## 8. What is not done
 
 Open items:
 
 - 3-run median / spread for every bench row.
-- B.compile **agreeing-only** latency (filter to the 11,783 fixtures where B
-  and A agree, and report its p50/p95/p99 next to the all-fixture number).
 - Concurrent bench: A goroutines × NCPU vs B.compile under `OpaPolicyPool` ×
   NCPU vs D with concurrent HTTP clients. Needs the pool wiring in `cli` and
   a JDK HttpClient threadpool knob.
@@ -381,8 +408,6 @@ Open items:
   deployment (the structural check that matters most).
 - GraalVM native image stretch (contestant C) — half-day timebox.
 - OPA server boot-to-ready (bundle loaded) for D's total startup.
-- A linear-memory diff diagnostic to say definitively whether the aggregation
-  bug is Endive-side or opa-java-wasm-side.
 - Java 21 single run for the common-production-LTS comparison.
 
 ## 9. Reproducing
@@ -423,28 +448,26 @@ JAVA_OPTS="-Dengine=remote -Dinputs=$(pwd)/fixtures/inputs.jsonl -Dout=$(pwd)/de
 # Stop the server once the export completes: pkill -f "opa run --server"
 
 # 5. Conformance check (A is the oracle)
-diff decisions.A.jsonl decisions.D.jsonl | wc -l   # 0 on today's toolchain
-diff decisions.A.jsonl decisions.B.jsonl | wc -l   # see note below
+diff decisions.A.jsonl decisions.D.jsonl | wc -l   # 0
+diff decisions.A.jsonl decisions.B.jsonl | wc -l   # 0 (on a fresh wasm; see §1)
 
 # 6. Latency bench — A and B
 ./go-baseline/bin/go-baseline bench -calls 50000 -warmup 2000
 JAVA_OPTS="-Dcalls=50000 -Dwarmup=2000 -Dpolicy.wasm=$(pwd)/build/policy.wasm -Ddata.json=$(pwd)/fixtures/data.80k.json -Dinputs=$(pwd)/fixtures/inputs.jsonl" \
   "$dist/bin/java-bench"
-
-# 7. Root-cause repro ladder for the B divergence (see note below).
-#    See repro/set-intersection/README.md and ISSUE.md.
 ```
 
-**Note on B's conformance on a fresh clone.** The original spike run
-recorded 987 mismatches in B (§1). On a from-scratch re-run of this repo
-on the same machine class (same committed policy / fixtures / Java code,
-same OPA v1.23.0, same Endive 1.2.0 / opa-java-wasm 2.1.1), the conformance
-check came back with **0 mismatches** (`diff decisions.A.jsonl
-decisions.B.jsonl` empty). The `repro/set-intersection/` ladder's step 6
-also no longer fires on a freshly built `policy.wasm`. The divergence as
-recorded in §1 and ISSUE.md is preserved as the historical observation
-and is **not currently reproducible** from this commit. If you reproduce
-it, please open an issue with the full command set and your wasm's
-`sha256sum` — that would narrow the trigger considerably.
+**Build-skew guard.** `policy/build.sh` refuses to run if the latest
+`.rego` input is newer than the resulting wasm in `build/`, and it
+writes `build/policy.wasm.sha256` alongside every build. On a mismatch
+rerun `./policy/build.sh` before `*/export`. This is what the §1
+root-cause finding closes.
+
+**Historical repro ladder.** `repro/set-intersection/` and the draft
+upstream report in `ISSUE.md` are preserved under a withdrawn banner.
+They investigate a phantom (the "step-6 aggregation divergence" was the
+same stale-wasm symptom at the policy entrypoint) and stay in the tree
+as a worked example of how far a wrong hypothesis can run before the
+simpler explanation is ruled in.
 
 ---
