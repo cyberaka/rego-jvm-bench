@@ -24,15 +24,31 @@ import org.openpolicyagent.wasm.OpaPolicy;
  */
 public final class WasmPolicyEngine implements PolicyEngine {
 
+    /** Rego path for the Harborlight decision (default entrypoint). */
+    public static final String HARBORLIGHT_DECISION = "harborlight/decision";
+
     private final OpaPolicy policy;
+    private final String entrypoint;
     private final ObjectMapper json = new ObjectMapper();
 
-    private WasmPolicyEngine(OpaPolicy policy, String dataJson) {
+    private WasmPolicyEngine(OpaPolicy policy, String dataJson, String entrypoint) {
         this.policy = policy;
         this.policy.data(dataJson);
+        this.entrypoint = entrypoint;
+        if (entrypoint != null) this.policy.entrypoint(entrypoint);
     }
 
     public static WasmPolicyEngine of(Path policyWasm, Path dataJson, boolean interpreterMode) throws IOException {
+        return of(policyWasm, dataJson, interpreterMode, null);
+    }
+
+    /**
+     * @param entrypoint rego path (e.g. {@code harborlight/decision}), or null to
+     *     use the wasm's default entrypoint. Must have been declared at
+     *     {@code opa build -t wasm -e <entrypoint>} time.
+     */
+    public static WasmPolicyEngine of(Path policyWasm, Path dataJson, boolean interpreterMode,
+                                       String entrypoint) throws IOException {
         var builder = OpaPolicy.builder()
                 .withPolicy(policyWasm)
                 // Turn off the SDK's default builtins — our host sprintf must win
@@ -42,11 +58,27 @@ public final class WasmPolicyEngine implements PolicyEngine {
                 .addBuiltins(HostBuiltins.all());
         if (interpreterMode) builder.disableCompiler();
         OpaPolicy p = builder.build();
-        return new WasmPolicyEngine(p, Files.readString(dataJson));
+        if (entrypoint != null && p.findEntrypoint(entrypoint) < 0) {
+            throw new IllegalArgumentException(
+                "entrypoint '" + entrypoint + "' not in wasm; available=" + p.entrypoints());
+        }
+        return new WasmPolicyEngine(p, Files.readString(dataJson), entrypoint);
     }
 
-    @Override
-    public Decision evaluate(Map<String, Object> input) {
+    public Map<String, Integer> entrypoints() {
+        return policy.entrypoints();
+    }
+
+    public String entrypoint() {
+        return entrypoint;
+    }
+
+    /**
+     * Raw per-entrypoint eval: returns the decision value's {@link JsonNode}
+     * without attempting to parse it as a {@link Decision}. Suitable for
+     * entrypoints whose shape isn't Harborlight's.
+     */
+    public JsonNode evaluateRaw(Map<String, Object> input) {
         String inputJson;
         try {
             inputJson = json.writeValueAsString(input);
@@ -71,12 +103,18 @@ public final class WasmPolicyEngine implements PolicyEngine {
             if (decisionNode == null) {
                 throw new RuntimeException("unexpected OPA wasm result shape: " + resultJson);
             }
-            @SuppressWarnings("unchecked")
-            Map<String, Object> m = json.convertValue(decisionNode, Map.class);
-            return Decision.fromMap(m);
+            return decisionNode;
         } catch (IOException e) {
             throw new RuntimeException("parse result: " + e.getMessage(), e);
         }
+    }
+
+    @Override
+    public Decision evaluate(Map<String, Object> input) {
+        JsonNode decisionNode = evaluateRaw(input);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = json.convertValue(decisionNode, Map.class);
+        return Decision.fromMap(m);
     }
 
     @Override
