@@ -621,4 +621,52 @@ same stale-wasm symptom at the policy entrypoint) and stay in the tree
 as a worked example of how far a wrong hypothesis can run before the
 simpler explanation is ruled in.
 
+### Behind a corporate mirror
+
+The repo defaults to the public web — Maven Central for the Java
+dependencies, `services.gradle.org` for the Gradle wrapper. Two
+overrides make it reproducible on networks that cannot reach either:
+
+- **Maven mirror** — pass `-PmavenRepoUrl=<url>` or set
+  `MAVEN_REPO_URL=<url>` in the environment. The root `build.gradle.kts`
+  picks it up for every subproject in place of `mavenCentral()`. No
+  credentials are hardcoded; if the mirror requires auth, supply it
+  through the usual Gradle properties (`-PrepoUser=…`, `-PrepoPass=…`)
+  or `~/.gradle/gradle.properties`.
+- **Local Gradle distribution** — the committed wrapper downloads
+  Gradle from `services.gradle.org`. On a sealed network, install
+  Gradle 9.1 from a local mirror and invoke it directly:
+  `gradle -I /path/to/init.gradle --no-daemon :cli:build`. The init
+  script typically wires the Maven mirror at the `settings`/`project`
+  level so IDE builds pick it up too. No file in this repo needs to
+  change for either path.
+
+A reproduction on an Apple M3 Pro behind a private mirror is written up
+at [`docs/REPRODUCED-m3pro.md`](REPRODUCED-m3pro.md): A/B/D decisions
+all byte-identical to the reference, latency shape intact.
+
+### A note on JVM RSS portability
+
+The §3 / §3.1 RSS numbers were taken on one Intel i7-9750H. **JVM
+memory footprint varies by machine**, in two ways that matter here:
+
+- **Default heap scales with system RAM.** The JVM's default max heap
+  is a fraction of physical memory, so B.compile and D with "JVM
+  defaults" can grow significantly more RSS on a 36 GiB laptop than on
+  a 16 GiB one. The M3 Pro reproduction saw D.default at ~491–534 MiB
+  vs the reference's 270. Pin `-Xmx` to make the numbers comparable
+  across machines.
+- **Tuned flags narrow the gap but do not close it.** D.small-heap
+  (`-Xmx64m -XX:+UseSerialGC`) and D.C1-only were +182 / +103 MiB over
+  A on the M3 Pro vs +139 / +87 MiB on the i7-9750H. Direct buffers,
+  code cache sizing defaults, and the native allocator behave slightly
+  differently across OS/CPU/JDK builds, so some drift is expected.
+
+**The native image (§3.2) is the configuration whose footprint is
+least machine-dependent.** Substrate VM links what the reachability
+analysis proved live into a fixed-size image, and `-Xmx` really does
+cap the Java heap. Expect the client peak to track the binary image
+size plus the heap cap plus a small runtime constant — reproducible
+across machines within a few MiB.
+
 ---

@@ -40,7 +40,8 @@ Concurrency, 1 MB / 10 MB data, three-run medians for A/B/D (D.native is median 
 
 - One laptop, single runs, one invented policy. Treat the numbers as shape, not a benchmark of record; re-run them on your own hardware and policy.
 - B's original 7.7% divergence was traced to a stale `build/policy.wasm`, not an engine bug. The six-step repro ladder and draft upstream report under `repro/set-intersection/` are **withdrawn**; they stay in the tree as the paper trail.
-- No `gradlew` is required; the Gradle wrapper is checked in at `java-core/gradlew`.
+- **JVM RSS varies by machine and RAM.** The JVM's default max heap scales with physical memory, so B.compile and D under "JVM defaults" can grow noticeably more RSS on a larger-RAM host. An Apple M3 Pro reproduction (36 GiB) measured D.default at ~491–534 MiB vs this laptop's 270. Pin `-Xmx` to make the numbers comparable. The native image (`D.native`) is the configuration whose footprint is least machine-dependent — the binary image is fixed and `-Xmx` really does cap the heap. See [`docs/REPRODUCED-m3pro.md`](docs/REPRODUCED-m3pro.md) and [RESULTS §9 "A note on JVM RSS portability"](docs/RESULTS.md#a-note-on-jvm-rss-portability).
+- No `gradlew` is required; the Gradle wrapper is checked in at `java-core/gradlew`. For a sealed network, `-PmavenRepoUrl=<url>` (or `MAVEN_REPO_URL=`) overrides Maven Central; see RESULTS §9 "Behind a corporate mirror".
 
 ## Layout
 
