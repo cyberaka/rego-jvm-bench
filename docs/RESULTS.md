@@ -310,6 +310,7 @@ median reported, HTTP localhost in the timer). TSV with every row at
 | **native.64m** (`-Xmx64m`) | 526 | 819 | 1,380 | 1,738 | 1,755 | 115 | 48 | 41 | **89** |
 | **native.32m** (`-Xmx32m`) | 526 | 822 | 1,400 | 1,754 | 1,756 | 119 | 39 | 41 | **80** |
 | **jvm.D.small-heap** (`-Xmx64m -XX:+UseSerialGC`, same GraalVM CE JDK) | 488 | 754 | 1,320 | 1,648 | 1,895 | 605 | 232 | 41 | **274** |
+| **jvm.D.small-heap** + `-XX:-UseJVMCICompiler` (same JDK, libgraal off) | 487 | 806 | 1,323 | 1,629 | 1,891 | 577 | 154 | 41 | **195** |
 
 Observations:
 
@@ -334,11 +335,18 @@ Observations:
   objects well within the 32 MiB budget. Lower caps were not swept —
   32m already leaves client peak RSS dominated by the binary image, not
   the heap.
-- **JVM vs native-image on the same GraalVM CE JDK, same `-Xmx64m` cap,
-  same bench binary logic**: native is ~5× smaller in client peak RSS
-  (48 MiB vs 232 MiB), ~5× faster to first decision, and ~8% slower at
-  p50. The JVM's extra RSS lives outside the Java heap — the rest of
-  the §3.1 "`-Xmx` doesn't cap RSS" story generalises to this JDK too.
+- **The right JVM reference is stock HotSpot, not the GraalVM CE JDK
+  running libgraal by default.** §3.1's D.small-heap on stock OpenJDK 25
+  (Homebrew HotSpot C2) peaked at 149 MiB client — 3.1× the native
+  image's 48 MiB. The 232 MiB same-row figure above is on the GraalVM
+  CE JDK with JVMCI/libgraal enabled by default, which adds ~74 MiB of
+  non-heap RSS for the Graal compiler itself. Disabling it
+  (`-XX:-UseJVMCICompiler`, row above) brings client peak to 154 MiB —
+  essentially the stock-HotSpot number, with p50 unchanged at 487 µs.
+  So the honest comparison is: **native vs HotSpot C2 ≈ 3× smaller
+  client RSS** (48 MiB vs ~150 MiB), not 5×. **Startup to first
+  decision** stays ~5× faster on native (113 ms vs 577-605 ms on either
+  JVM configuration).
 
 **Caveat (distribution).** These numbers use GraalVM CE 25.0.1 (open
 source, GPLv2+CPE). Oracle GraalVM 25 may differ slightly — it adds G1
