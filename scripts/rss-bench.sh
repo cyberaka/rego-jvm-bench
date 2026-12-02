@@ -101,7 +101,7 @@ fi
 
 # ---------- D ----------
 echo "=== D (Java 25 + opa run --server) ==="
-~/opt/opa run --server --addr=127.0.0.1:8181 policy/harborlight.rego $DATA_PATH > /tmp/opa-server.log 2>&1 &
+${OPA:-$(command -v opa)} run --server --addr=127.0.0.1:8181 policy/harborlight.rego $DATA_PATH > /tmp/opa-server.log 2>&1 &
 OPA_PID=$!
 sleep 1.5
 # OPA idle RSS
