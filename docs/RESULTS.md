@@ -82,6 +82,16 @@ Each contestant's `decisions.jsonl` is diffed byte-for-byte against A's
 keys sorted, `allowed_rules` / `deny_reasons` arrays sorted before serialising
 (mirrored sort, not in the policy).
 
+**Set order.** Rego sets JSON-serialise as arrays, indistinguishable from
+rego arrays on the wire; wasm and Go OPA do not emit them in the same
+order. `CanonicalJson` normalises the two fields we know are sets
+(`allowed_rules`, `deny_reasons`) by name. A different policy with
+set-valued outputs on other field names must register them via
+`CanonicalJson.encode(obj, "field1", "field2")`, or sort before diffing
+externally. **Callers must not depend on set order** on the raw-JSON
+output path (`-Dentrypoint=<non-harborlight>` in `cli`); there is no
+Harborlight-shaped canonicaliser there.
+
 | Contestant | Identical | Mismatched | Match |
 |-----|---:|---:|---:|
 | B.compile (and B.interp — same output) | **12,770** | **0** | **100%** |
@@ -405,9 +415,14 @@ Our host `sprintf` is a custom implementation. The SDK's default sprintf threw
 `"Formatting error: d != java.lang.String"` on rule 5's
 `sprintf("%s|%s|%s|%s|%d|%d", [...])` call because its `%d` verb can't format
 Java `Long` arguments. Our replacement supports `%s / %d / %v` in a way that
-matches Go's `fmt.Sprintf` output on the shapes the policy produces; for `%v`
-on a rego array of strings it emits `["a","b"]` with JSON-style quoting and
-`", "` separator.
+matches OPA's own Go sprintf on the shapes a rego policy can hand to it: a
+scalar string under `%v` is emitted bare (`sprintf("%v", "X")` → `X`, not
+`"X"`), strings inside composites keep their quotes (`[a, "x", true]`), and
+objects render with `"k": v` spacing. 13 fixture cases captured from `opa eval`
+are driven by `HostBuiltinsSprintfTest` so this stays honest. The scalar
+`%v`-unquoting was a latent bug — Harborlight only used `%v` on arrays and
+never tripped it, but a policy that writes `sprintf("%v::%v", [a, b])` would
+have gotten `"a"::"b"` instead of `a::b`.
 
 ## 5. Operations gap — what OPA server gives free
 

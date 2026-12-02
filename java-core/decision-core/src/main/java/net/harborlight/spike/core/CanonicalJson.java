@@ -2,6 +2,7 @@ package net.harborlight.spike.core;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,10 +17,22 @@ import java.util.TreeMap;
  *    sorted alphabetically before serialising — if Endive emits the set in a
  *    different order from Go's rego lib, this normalises both sides.
  *
- * Scope is tight: this is not a general-purpose JSON serialiser. We render
- * exactly the shapes the decision tree holds (nested maps, arrays, strings,
- * numbers, booleans, nulls). The OPA SDK returns the decision as a
- * {@code Map<String,Object>}; we do not accept custom types here.
+ * <p><b>Why set-order sorting is driven by a field-name allowlist.</b> A
+ * rego {@code set} is JSON-serialised as an array, exactly like a rego
+ * {@code array}. Nothing in the on-wire JSON says which is which, so we
+ * cannot generalise "sort every array" without destroying ordered arrays
+ * that happen to share the shape. The allowlist is a policy-level
+ * assertion: these fields are sets; sort them before comparing. Non-
+ * Harborlight policies with set-valued outputs should add their field
+ * names via {@link #withSetFields(String...)}. Callers of the raw-JSON
+ * output path (see {@code cli.Main#runRawExport}) <b>must not</b> depend
+ * on set order.
+ *
+ * <p>Scope is tight: this is not a general-purpose JSON serialiser. We
+ * render exactly the shapes the decision tree holds (nested maps,
+ * arrays, strings, numbers, booleans, nulls). The OPA SDK returns the
+ * decision as a {@code Map<String,Object>}; we do not accept custom
+ * types here.
  */
 public final class CanonicalJson {
 
@@ -30,12 +43,31 @@ public final class CanonicalJson {
     private CanonicalJson() {}
 
     public static String encode(Object value) {
+        return encode(value, SORT_AS_STRING_SET);
+    }
+
+    /**
+     * Encode with an extended set-field allowlist. The caller's names are
+     * merged with the default {@code allowed_rules} / {@code deny_reasons}.
+     */
+    public static String encode(Object value, String... extraSetFields) {
+        return encode(value, withSetFields(extraSetFields));
+    }
+
+    private static String encode(Object value, Set<String> setFields) {
         StringBuilder sb = new StringBuilder();
-        append(sb, value, null);
+        append(sb, value, null, setFields);
         return sb.toString();
     }
 
-    private static void append(StringBuilder sb, Object value, String parentKey) {
+    /** Returns the default set-field names merged with the caller's extras. */
+    public static Set<String> withSetFields(String... extras) {
+        var all = new LinkedHashSet<>(SORT_AS_STRING_SET);
+        for (String s : extras) if (s != null && !s.isEmpty()) all.add(s);
+        return Set.copyOf(all);
+    }
+
+    private static void append(StringBuilder sb, Object value, String parentKey, Set<String> setFields) {
         if (value == null) {
             sb.append("null");
             return;
@@ -72,14 +104,14 @@ public final class CanonicalJson {
                 first = false;
                 appendString(sb, e.getKey());
                 sb.append(':');
-                append(sb, e.getValue(), e.getKey());
+                append(sb, e.getValue(), e.getKey(), setFields);
             }
             sb.append('}');
             return;
         }
         if (value instanceof List<?> listRaw) {
             List<Object> list = coerceList(listRaw);
-            if (parentKey != null && SORT_AS_STRING_SET.contains(parentKey)) {
+            if (parentKey != null && setFields.contains(parentKey)) {
                 List<String> strs = new ArrayList<>(list.size());
                 for (Object o : list) if (o instanceof String s) strs.add(s);
                 Collections.sort(strs);
@@ -94,7 +126,7 @@ public final class CanonicalJson {
             sb.append('[');
             for (int i = 0; i < list.size(); i++) {
                 if (i > 0) sb.append(',');
-                append(sb, list.get(i), null);
+                append(sb, list.get(i), null, setFields);
             }
             sb.append(']');
             return;
