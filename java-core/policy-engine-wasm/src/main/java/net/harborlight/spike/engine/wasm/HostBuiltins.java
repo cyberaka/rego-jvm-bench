@@ -62,37 +62,54 @@ public final class HostBuiltins {
     // ---- sprintf -----------------------------------------------------------
     // The SDK ships a sprintf, but its %d handling trips over longs returned by
     // our policy (not_before/not_after ns timestamps). Override with a strict
-    // implementation that matches Go's fmt.Sprintf semantics for the verbs the
-    // policy uses: %s, %d, %v. Everything else: rely on Go's %v for fallback.
+    // implementation that matches OPA's own Go sprintf for the verbs we care
+    // about: %s, %d, %v. Everything else is passed through literally.
     public static Builtin sprintf() {
-        return OpaBuiltin.from("sprintf", (wasm, fmt, args) -> {
-            String f = fmt.asText();
-            StringBuilder out = new StringBuilder();
-            int argIdx = 0;
-            for (int i = 0; i < f.length(); i++) {
-                char c = f.charAt(i);
-                if (c != '%' || i + 1 >= f.length()) {
-                    out.append(c);
-                    continue;
-                }
-                char verb = f.charAt(++i);
-                if (verb == '%') { out.append('%'); continue; }
-                JsonNode arg = args.get(argIdx++);
-                switch (verb) {
-                    case 's' -> out.append(arg.asText());
-                    case 'd' -> out.append(arg.asLong());
-                    case 'v' -> out.append(goStyleV(arg));
-                    default -> out.append('%').append(verb);
-                }
-            }
-            return NF.textNode(out.toString());
-        });
+        return OpaBuiltin.from("sprintf",
+                (wasm, fmt, args) -> NF.textNode(formatSprintf(fmt.asText(), args)));
     }
 
-    // Approximate Go's fmt %v for the values our policy produces: ints bare,
-    // strings quoted, arrays as [e1 e2 ...] with space separators, objects
-    // not used here.
-    private static String goStyleV(JsonNode n) {
+    // Package-private so HostBuiltinsSprintfTest can exercise the format loop
+    // without standing up a wasm policy. {@code args} is an ArrayNode (its
+    // iterable+indexable JsonNode); only its scalar/composite shape matters.
+    static String formatSprintf(String f, JsonNode args) {
+        StringBuilder out = new StringBuilder();
+        int argIdx = 0;
+        for (int i = 0; i < f.length(); i++) {
+            char c = f.charAt(i);
+            if (c != '%' || i + 1 >= f.length()) {
+                out.append(c);
+                continue;
+            }
+            char verb = f.charAt(++i);
+            if (verb == '%') { out.append('%'); continue; }
+            JsonNode arg = args.get(argIdx++);
+            switch (verb) {
+                case 's' -> out.append(arg.asText());
+                case 'd' -> out.append(arg.asLong());
+                case 'v' -> out.append(formatV(arg));
+                default -> out.append('%').append(verb);
+            }
+        }
+        return out.toString();
+    }
+
+    /**
+     * Reproduces {@code opa eval}'s sprintf %v for the shapes Rego policies
+     * actually emit. OPA's %v on a scalar string is plain text (no quotes),
+     * so {@code sprintf("%v::%v", ["a", "b"])} is {@code a::b} — not
+     * {@code "a"::"b"}. Inside a composite (array / object) the elements
+     * are rendered in JSON form with quotes on strings.
+     */
+    static String formatV(JsonNode n) {
+        if (n.isTextual()) return n.asText();
+        return formatInner(n);
+    }
+
+    // JSON-ish rendering: strings quoted, arrays as [e, e, …], objects as
+    // {"k": v, …}, numbers / bools / null plain. Matches OPA's own output
+    // on the fixture captured in sprintf_v.fixture.json.
+    private static String formatInner(JsonNode n) {
         if (n.isTextual()) return "\"" + n.asText() + "\"";
         if (n.isNumber())  return n.isLong() ? String.valueOf(n.asLong()) : n.asText();
         if (n.isBoolean()) return String.valueOf(n.asBoolean());
@@ -101,9 +118,22 @@ public final class HostBuiltins {
             StringBuilder sb = new StringBuilder("[");
             for (int i = 0; i < n.size(); i++) {
                 if (i > 0) sb.append(", ");
-                sb.append(goStyleV(n.get(i)));
+                sb.append(formatInner(n.get(i)));
             }
             return sb.append("]").toString();
+        }
+        if (n.isObject()) {
+            StringBuilder sb = new StringBuilder("{");
+            boolean first = true;
+            var it = n.fieldNames();
+            while (it.hasNext()) {
+                String k = it.next();
+                if (!first) sb.append(", ");
+                first = false;
+                sb.append('"').append(k).append("\": ");
+                sb.append(formatInner(n.get(k)));
+            }
+            return sb.append("}").toString();
         }
         return n.toString();
     }

@@ -11,4 +11,8 @@ dependencies {
     implementation("org.openpolicyagent:opa-java-wasm:2.1.1")
     // Jackson comes transitively but we use it directly too.
     implementation("com.fasterxml.jackson.core:jackson-databind:2.23.0")
+
+    testImplementation(platform("org.junit:junit-bom:5.11.3"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

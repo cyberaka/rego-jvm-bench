@@ -1,0 +1,15 @@
+[
+  {"name": "string_plain",   "fmt": "%v",       "args": ["X"],                        "expected": "X"},
+  {"name": "string_colon",   "fmt": "%v::%v",   "args": ["a", "b"],                   "expected": "a::b"},
+  {"name": "number_int",     "fmt": "%v",       "args": [42],                         "expected": "42"},
+  {"name": "number_zero",    "fmt": "%v",       "args": [0],                          "expected": "0"},
+  {"name": "bool_true",      "fmt": "%v",       "args": [true],                       "expected": "true"},
+  {"name": "bool_false",     "fmt": "%v",       "args": [false],                      "expected": "false"},
+  {"name": "null_val",       "fmt": "%v",       "args": [null],                       "expected": "null"},
+  {"name": "arr_strings",    "fmt": "%v",       "args": [["X", "Y"]],                 "expected": "[\"X\", \"Y\"]"},
+  {"name": "arr_mixed",      "fmt": "%v",       "args": [[1, "x", true]],             "expected": "[1, \"x\", true]"},
+  {"name": "arr_empty",      "fmt": "%v",       "args": [[]],                         "expected": "[]"},
+  {"name": "obj_simple",     "fmt": "%v",       "args": [{"k": "v", "n": 1}],         "expected": "{\"k\": \"v\", \"n\": 1}"},
+  {"name": "nested_arrs",    "fmt": "%v::%v",   "args": [["a", "b"], ["c", "d"]],     "expected": "[\"a\", \"b\"]::[\"c\", \"d\"]"},
+  {"name": "sd_mix",         "fmt": "%s=%d::%v","args": ["qty", 7, "widget"],         "expected": "qty=7::widget"}
+]
