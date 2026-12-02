@@ -348,9 +348,10 @@ stay on CE 25.0.1 or re-measure on aarch64 with Mandrel 25.0.5.1+.
 
 **Caveat (fixture-in-memory).** `Bench.loadFixtures` reads all 12,770
 input maps into an `ArrayList` at startup. That is ~20-25 MiB of parsed
-Jackson state on the JVM side (included in client idle RSS). The native
-image's AOT deserialiser avoids a chunk of Jackson's reflection cache,
-which is why native idle RSS is ~92 MiB vs the JVM's ~184 MiB.
+Jackson state on both sides, equally. The native-vs-JVM idle gap
+(~92 MiB vs ~184 MiB) is dominated by JVM runtime overhead the native
+image does not carry: JIT code cache, metaspace, class metadata for
+JDK and third-party jars Substrate elided during analysis.
 
 **Verdict (native-image).** If memory is the constraint, native-image
 is the right shape for the deployable Java core. At `-Xmx32m` it hits
