@@ -1,0 +1,30 @@
+# Regenerable data variants (keep only the 80k baseline committed).
+fixtures/data.1m.json
+fixtures/data.10m.json
+
+# Legacy per-file fixture directory (replaced by fixtures/inputs.jsonl).
+fixtures/inputs/
+
+# OPA wasm build artifacts.
+build/
+
+# Go
+go-baseline/bin/
+
+# Benchmark + decision outputs (regenerated).
+decisions.A.jsonl
+decisions.B*.jsonl
+bench-results/
+
+# Gradle
+.gradle/
+**/build/
+**/.gradle/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store

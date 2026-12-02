@@ -1,0 +1,4 @@
+{
+  "users": {"abhi": {"personas": ["press", "verified_contributor"]}},
+  "sessions": {"s1": {"allowed_personas": ["waitlisted", "press"]}}
+}
