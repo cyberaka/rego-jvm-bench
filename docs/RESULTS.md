@@ -1,8 +1,9 @@
 # Results — Java decision core with OPA (rego-jvm-bench)
 
 Status: **work in progress** — primary correctness and latency results on the 80k
-data scale are in; the 1m/10m data sweep, AOT-cache numbers, concurrent
-benches, wrappers, and GraalVM native image are not yet done.
+data scale are in, plus GraalVM native-image numbers for D (§3.2); the
+1m/10m data sweep, AOT-cache numbers, concurrent benches and wrappers
+are not yet done.
 
 Headline: **the drift harness caught a build-skew bug, not an engine bug.**
 On a fresh build from this commit, B (Java + OPA wasm via Endive and
@@ -26,8 +27,13 @@ suspected. See §1 for the full root-cause narrative.
 | **B.interp** | Java 25 service | OPA wasm via Endive interpreter (`disableCompiler()`) | `java-core/{decision-core, policy-engine-wasm, cli}` |
 | **B.compile** | Java 25 service | OPA wasm via Endive runtime compiler (wasm → JVM bytecode) | same |
 | **D** | Java 25 service | HTTP call to `opa run --server` on localhost | `java-core/{decision-core, policy-engine-remote, cli}` |
+| **D.native** | D, built as a GraalVM native image (no wasm, no framework) | same HTTP call to `opa run --server` | `java-core/cli-native/` — see §3.2 |
 
-Not run yet: **C** (B.compile as a GraalVM native image) — deferred.
+Not run yet: **C** (B.compile as a GraalVM native image) — deferred. Endive's
+runtime wasm→JVM compiler is not reachable at build time, so B.compile
+cannot be AOT-compiled as-is; getting B into a native image would mean
+dropping the compiler and running Endive in interpreter mode (and
+accepting the ~97× latency gap in §2).
 
 ## Machine (observed)
 
@@ -249,13 +255,111 @@ comparison for the follow-up is:
   per pod, with +12% p50 and +11% p95.
 
 Native image's role, framed against those numbers: for **D-tight**, the open
-question is whether GraalVM native image can bring D's JVM RSS from ~98 MiB
+question was whether GraalVM native image can bring D's JVM RSS from ~98 MiB
 closer to ~30-50 MiB (typical native-image footprint for a JDK HttpClient +
 Jackson app), which would land D total at ~70-90 MiB — a narrower ~20-40 MiB
-gap over A. Startup wins (sub-100 ms vs the current 293 ms) are additional.
-The sweep above is still where the biggest memory saving came from today.
+gap over A. §3.2 below measures it: native-image lands D total at
+**~80-89 MiB** (median of 3 runs at `-Xmx32m` / `-Xmx64m`), inside the
+projection, with p50 latency within 8% of the JVM.
 
 Scale sweep (1m / 10m) and concurrent-workers runs: **TODO**.
+
+### 3.2 D as GraalVM native image
+
+The Java side of D (remote-OPA path) is a plain HttpClient + Jackson
+client — no Endive, no wasm. A dedicated subproject,
+`java-core/cli-native/`, drops the wasm engine entirely so the native
+image has a minimal reachability surface.
+
+**Distribution.** GraalVM CE 25.0.1, JDK 25 (`openjdk 25.0.1 2025-10-21`),
+Substrate VM serial GC, macOS x64. GPLv2 with Classpath Exception —
+same licence as OpenJDK itself; compiled application binaries are not
+GPL-contaminated. Download: `graalvm-community-jdk-25.0.1_macos-x64_bin.tar.gz`
+from the official `graalvm/graalvm-ce-builds` releases page, sha256
+`a3d895b4cd1c783badbd277ec70409806bd4102fca0d2a60dbaeb0bab41aec30`. GraalVM
+CE 25.0.1 is explicitly **the last CE release that supports macOS x86_64**
+— later versions (25.0.4+) ship Apple Silicon only. Linux x64 CE
+continues to ship.
+
+**Build.** One subproject, no framework, no AOT scanner, no plugin. The
+native-image invocation lives in `java-core/cli-native/build.gradle.kts`
+as a custom `Exec` task against `installDist`'s lib directory.
+Reachability metadata (443 lines of reflection + resources +
+JNI/services entries) was captured once by running the JVM build under
+`-agentlib:native-image-agent` against one full 12,770-fixture export
+plus a 500-call bench, and is committed at
+`java-core/cli-native/src/main/resources/META-INF/native-image/net.harborlight.spike/cli-native/reachability-metadata.json`.
+Jackson 2.23's own native-image hints JAR covers most of its ser/de
+paths; the agent fills in JDK HttpClient and macOS security-provider
+reflection. Build time: **~1m 25s** cold on the i7-9750H.
+
+**Correctness.** `cli-native export` evaluated all 12,770 fixtures
+against a running `opa run --server`. The resulting
+`decisions.D-native.jsonl` is byte-identical to `decisions.A.jsonl`
+(same sha256: `5b479f5ecb66da7b85ec5b37a755aecb46835e37a17033e6e8eceb2adeb52d5d`).
+**0 disagreements.**
+
+**Bench** (50,000 warm calls after 2,000 warmup + 10s settle, single
+thread, 80k data, fresh `opa run --server` per run, 3 runs per config,
+median reported, HTTP localhost in the timer). TSV with every row at
+`build/native-bench.tsv`.
+
+| config | p50 µs | p95 µs | p99 µs | p999 µs | tput /s | boot ms | client peak MiB | OPA peak MiB | total peak MiB |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **native.default** (no `-Xmx`) | 526 | 821 | 1,399 | 1,768 | 1,760 | 113 | 129 | 41 | **171** |
+| **native.64m** (`-Xmx64m`) | 526 | 819 | 1,380 | 1,738 | 1,755 | 115 | 48 | 41 | **89** |
+| **native.32m** (`-Xmx32m`) | 526 | 822 | 1,400 | 1,754 | 1,756 | 119 | 39 | 41 | **80** |
+| **jvm.D.small-heap** (`-Xmx64m -XX:+UseSerialGC`, same GraalVM CE JDK) | 488 | 754 | 1,320 | 1,648 | 1,895 | 605 | 232 | 41 | **274** |
+
+Observations:
+
+- **Native-image RSS lands exactly where the projection said it would.**
+  Default-heap client peak is ~129 MiB; capping heap at 32 MiB brings
+  client peak to **~39 MiB** (practically all of it in reserved binary
+  image, code and the Substrate VM runtime — the 32 MiB Java heap is a
+  rounding error at this scale). Adding OPA's ~41 MiB gives a total
+  **~80 MiB per pod**. That is ~1.6× A's 51 MiB and ~1.7× tighter than
+  D.small-all-C1only's 138 MiB in §3.1.
+- **Latency is p50=526 µs regardless of heap cap** on native. The
+  HotSpot-JVM version is ~8% faster at p50 (488 µs) — C2 at steady
+  state still edges out Substrate's AOT-only code. The native p95/p99
+  story tracks the JVM's within ~10%.
+- **Startup collapses** from 605 ms (JVM, cold-class-init) to
+  **113-119 ms** (native image). The 605 ms is not fair to the JVM in
+  isolation — it covers cold `cli-native` class loading plus the first
+  HTTP round-trip; a pre-warmed JVM pays closer to 300 ms. Native
+  image is still ~5× faster to first decision.
+- **GC pressure is invisible** at 32m. p50 is unchanged across 32m /
+  64m / default. Substrate's serial GC collects the short-lived request
+  objects well within the 32 MiB budget. Lower caps were not swept —
+  32m already leaves client peak RSS dominated by the binary image, not
+  the heap.
+- **JVM vs native-image on the same GraalVM CE JDK, same `-Xmx64m` cap,
+  same bench binary logic**: native is ~5× smaller in client peak RSS
+  (48 MiB vs 232 MiB), ~5× faster to first decision, and ~8% slower at
+  p50. The JVM's extra RSS lives outside the Java heap — the rest of
+  the §3.1 "`-Xmx` doesn't cap RSS" story generalises to this JDK too.
+
+**Caveat (distribution).** These numbers use GraalVM CE 25.0.1 (open
+source, GPLv2+CPE). Oracle GraalVM 25 may differ slightly — it adds G1
+and further optimisations — so re-measure on the distribution you
+deploy. Linux x64 CE continues to ship for JDK 25+; for macOS x64
+stay on CE 25.0.1 or re-measure on aarch64 with Mandrel 25.0.5.1+.
+
+**Caveat (fixture-in-memory).** `Bench.loadFixtures` reads all 12,770
+input maps into an `ArrayList` at startup. That is ~20-25 MiB of parsed
+Jackson state on the JVM side (included in client idle RSS). The native
+image's AOT deserialiser avoids a chunk of Jackson's reflection cache,
+which is why native idle RSS is ~92 MiB vs the JVM's ~184 MiB.
+
+**Verdict (native-image).** If memory is the constraint, native-image
+is the right shape for the deployable Java core. At `-Xmx32m` it hits
+**~80 MiB total per pod** (client + OPA), ~1.6× A's footprint and
+~1.7× tighter than the best JVM tuning (§3.1). Startup is ~5× faster.
+The cost is an 8% p50 latency delta vs the JVM and a GraalVM build
+toolchain on the CI path. The `:cli-native` subproject intentionally
+has no Spring or other AOT scanner — the sidecar story does not need
+one.
 
 ## 4. Built-in coverage
 
@@ -406,7 +510,8 @@ Open items:
 - Decision log plugin: documented only, not built.
 - Service / sidecar / in-process wrappers + disagreement run across every
   deployment (the structural check that matters most).
-- GraalVM native image stretch (contestant C) — half-day timebox.
+- Contestant C (B.compile as a GraalVM native image) — see §2.1 note on
+  why Endive's runtime compiler blocks this today.
 - OPA server boot-to-ready (bundle loaded) for D's total startup.
 - Java 21 single run for the common-production-LTS comparison.
 
@@ -455,6 +560,28 @@ diff decisions.A.jsonl decisions.B.jsonl | wc -l   # 0 (on a fresh wasm; see §1
 ./go-baseline/bin/go-baseline bench -calls 50000 -warmup 2000
 JAVA_OPTS="-Dcalls=50000 -Dwarmup=2000 -Dpolicy.wasm=$(pwd)/build/policy.wasm -Ddata.json=$(pwd)/fixtures/data.80k.json -Dinputs=$(pwd)/fixtures/inputs.jsonl" \
   "$dist/bin/java-bench"
+
+# 7. D as GraalVM native image — build and bench
+# Prereq: a GraalVM distribution with bin/native-image on $GRAALVM_HOME.
+# This repo pins GraalVM CE 25.0.1, macOS x64, sha256
+#   a3d895b4cd1c783badbd277ec70409806bd4102fca0d2a60dbaeb0bab41aec30
+# downloaded from the official graalvm/graalvm-ce-builds releases page
+# (GPLv2+CPE; last CE release that supports macOS x86_64; Linux x64 CE
+# continues).
+export GRAALVM_HOME=~/opt/graalvm-community-openjdk-25.0.1+8.1/Contents/Home  # adjust to your extract path
+export JAVA_HOME=$GRAALVM_HOME
+(cd java-core && ./gradlew :cli-native:installDist :cli-native:nativeCompile -q)
+NATIVE=java-core/cli-native/build/native/nativeCompile/cli-native
+
+# Correctness gate — write decisions.D-native.jsonl, diff against A.
+opa run --server --addr=127.0.0.1:8181 policy/harborlight.rego fixtures/data.80k.json &
+"$NATIVE" export               # writes decisions.D-native.jsonl
+diff decisions.A.jsonl decisions.D-native.jsonl | wc -l   # 0
+pkill -f "opa run --server"
+
+# Bench: 3 runs per heap setting + JVM D.small-heap side-by-side (median of 3)
+CALLS=50000 WARMUP=2000 SETTLE_MS=10000 RUNS=3 ./scripts/native-bench.sh
+cat build/native-bench.tsv
 ```
 
 **Build-skew guard.** `policy/build.sh` refuses to run if the latest
