@@ -21,13 +21,13 @@ tasks.register<CreateStartScripts>("createBenchScripts") {
     mainClass.set("net.harborlight.spike.cli.Bench")
     applicationName = "java-bench"
     outputDir = layout.buildDirectory.dir("bench-scripts").get().asFile
-    classpath = sourceSets.main.get().runtimeClasspath
+    classpath = files(tasks.named("jar")) + sourceSets.main.get().runtimeClasspath
 }
 tasks.register<CreateStartScripts>("createReproScripts") {
     mainClass.set("net.harborlight.spike.cli.ReproSetIntersection")
     applicationName = "java-repro-setintersection"
     outputDir = layout.buildDirectory.dir("repro-scripts").get().asFile
-    classpath = sourceSets.main.get().runtimeClasspath
+    classpath = files(tasks.named("jar")) + sourceSets.main.get().runtimeClasspath
 }
 tasks.named("distZip").configure { dependsOn("createBenchScripts", "createReproScripts") }
 tasks.named("distTar").configure { dependsOn("createBenchScripts", "createReproScripts") }
@@ -35,8 +35,14 @@ tasks.named("distTar").configure { dependsOn("createBenchScripts", "createReproS
 distributions {
     main {
         contents {
-            from(tasks.named("createBenchScripts")) { into("bin") }
-            from(tasks.named("createReproScripts")) { into("bin") }
+            from(tasks.named("createBenchScripts")) {
+                into("bin")
+                filePermissions { unix("rwxr-xr-x") }
+            }
+            from(tasks.named("createReproScripts")) {
+                into("bin")
+                filePermissions { unix("rwxr-xr-x") }
+            }
         }
     }
 }

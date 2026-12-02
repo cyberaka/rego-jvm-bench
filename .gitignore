@@ -14,6 +14,7 @@ go-baseline/bin/
 # Benchmark + decision outputs (regenerated).
 decisions.A.jsonl
 decisions.B*.jsonl
+decisions.D*.jsonl
 bench-results/
 
 # Gradle

@@ -1,7 +1,15 @@
 # Set-intersection divergence — root cause ladder
 
 Each step reduces the surface area to find where the divergence first appears.
-Only step 6 fails. See `ISSUE.md` for a draft upstream bug report.
+Only step 6 failed in the original spike run. See `ISSUE.md` for a draft
+upstream bug report.
+
+**On this commit, step 6 no longer reproduces.** A from-scratch run of the
+ladder against a freshly built `policy.wasm` and an r8-matching input returns
+`allow:true, allowed_rules:["r8_press_permissions"]` under both Endive modes,
+matching OPA's reference. The ladder is kept as the investigation record;
+if the divergence resurfaces, this is where to re-anchor the narrowing.
+See `../../docs/RESULTS.md` §1 and §9 for the full note.
 
 ## Files
 

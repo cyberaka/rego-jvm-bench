@@ -4,13 +4,16 @@ Status: **work in progress** — primary correctness and latency results on the 
 data scale are in; the 1m/10m data sweep, AOT-cache numbers, concurrent
 benches, wrappers, and GraalVM native image are not yet done.
 
-Headline: **the drift harness did its job.** A semantically identical engine
-built from OPA's own compiled wasm module, run under
-`org.openpolicyagent:opa-java-wasm:2.1.1` on Endive 1.2.0, still diverged
-on 7.7% of decisions (987 of 12,770) — and only a per-rule zero-disagreement
-fixture check against a Go baseline caught it. Whichever stack you
-pick, keep a drift-guard harness running on every deployment. The rest of
-this document shows what the spike found and what it leaves unsettled.
+Headline: **the drift harness did its job on the original run.** A
+semantically identical engine built from OPA's own compiled wasm module,
+run under `org.openpolicyagent:opa-java-wasm:2.1.1` on Endive 1.2.0,
+diverged on 7.7% of decisions (987 of 12,770) in the original spike run,
+and only a per-rule zero-disagreement fixture check against a Go baseline
+caught it. A fresh re-run on this commit no longer reproduces that
+divergence (see §1 and §9); the preserved repro ladder narrows what to
+look for if it resurfaces. Whichever stack you pick, keep a drift-guard
+harness running on every deployment — the fact that two runs of the same
+code can disagree at all is the point.
 
 ## Contestants
 
@@ -70,13 +73,25 @@ Each contestant's `decisions.jsonl` is diffed byte-for-byte against A's
 keys sorted, `allowed_rules` / `deny_reasons` arrays sorted before serialising
 (mirrored sort, not in the policy).
 
-| Contestant | Identical | Mismatched | Match |
-|-----|---:|---:|---:|
-| B.compile (or B.interp — same decisions, same bug) | **11,783** | **987** | **92.3%** |
-| D (Java + remote OPA) | **12,770** | **0** | **100%** |
+| Contestant | Identical | Mismatched | Match | When observed |
+|-----|---:|---:|---:|---|
+| B.compile (or B.interp — same bug) | **11,783** | **987** | **92.3%** | Original spike run (recorded) |
+| B.compile (or B.interp) | **12,770** | **0** | **100%** | Fresh re-run on this commit |
+| D (Java + remote OPA) | **12,770** | **0** | **100%** | Both |
 
-Every one of the 987 mismatches in B has the same pattern: `A` fires
-`r8_press_permissions`, `B` does not. All other nine rules are byte-identical.
+Two different results for B need calling out up front:
+
+- The **original spike run** recorded 987 mismatches in B, all on one Rego
+  pattern (A fires `r8_press_permissions`, B does not). The root-cause
+  ladder below documents that investigation.
+- A **from-scratch re-run** on a fresh clone of this repo — same policy,
+  same fixtures, same committed Java code, same OPA / Endive versions —
+  produced B byte-identical to A. The divergence is not currently
+  reproducible from this commit. See §9 for the exact steps.
+
+The rest of this section describes the original divergence as observed.
+If you reproduce it on a fresh clone, please open an issue: narrowing the
+trigger between the two runs would be the most useful next step.
 
 ### Root cause — narrowed, not fully isolated
 
@@ -372,38 +387,64 @@ Open items:
 
 ## 9. Reproducing
 
+Prerequisites (any machine that satisfies these should work):
+
+- **OPA v1.23.0+** on `PATH` (`brew install opa`, or download from
+  <https://github.com/open-policy-agent/opa/releases>). `policy/build.sh`
+  falls back to `$(command -v opa)` if `~/opt/opa` is not present.
+- **Go 1.26+** (`brew install go`).
+- **JDK 25** (`brew install openjdk`, or any 25-compatible JDK). Gradle is
+  supplied via the wrapper in `java-core/`, so no separate Gradle install
+  is needed.
+- **Python 3** (preinstalled on macOS/Linux) — only used to re-generate
+  fixtures if you want to change the seed; the 80k fixtures are committed.
+
 ```bash
-# 1. Install toolchain
-#    - OPA v1.23.0: ~/opt/opa (darwin/amd64 from github releases, sha-verified)
-#    - Go 1.27.3 (system)
-#    - OpenJDK 25 (brew install openjdk)
-#    - Gradle 9.1.0 at ~/opt/gradle-9.1.0
-
-# 2. Build policy wasm + fixtures (seeded, deterministic)
+# 1. Build policy wasm (fixtures/data.80k.json and inputs.jsonl are committed;
+#    run the Python generators only if you want to re-seed).
 ./policy/build.sh
-python3 fixtures/gendata.py                # data.80k.json
-python3 fixtures/geninputs.py              # inputs.jsonl (12,770)
 
-# 3. A — Go baseline
+# 2. A — Go baseline
 (cd go-baseline && go build -o bin/go-baseline .)
 ./go-baseline/bin/go-baseline export       # writes decisions.A.jsonl
 ./go-baseline/bin/go-baseline bench -calls 50000 -warmup 2000
 
-# 4. B — Java 25 + Endive
-(cd java-core && ~/opt/gradle-9.1.0/bin/gradle :cli:build)
-tar -xf java-core/cli/build/distributions/java-cli.tar -C /tmp/
-JAVA_OPTS="-Dpolicy.wasm=$(pwd)/build/policy.wasm -Ddata.json=$(pwd)/fixtures/data.80k.json -Dinputs=$(pwd)/fixtures/inputs.jsonl -Dout=$(pwd)/decisions.B.jsonl" /tmp/java-cli/bin/java-cli export
+# 3. B — Java + Endive
+(cd java-core && ./gradlew :cli:build -q)
+dist=$(pwd)/java-core/cli/build/install/java-cli
+rm -rf "$dist" && tar -xf java-core/cli/build/distributions/java-cli.tar -C java-core/cli/build/install/
+JAVA_OPTS="-Dpolicy.wasm=$(pwd)/build/policy.wasm -Ddata.json=$(pwd)/fixtures/data.80k.json -Dinputs=$(pwd)/fixtures/inputs.jsonl -Dout=$(pwd)/decisions.B.jsonl" \
+  "$dist/bin/java-cli" export
 
-# 5. D — Java + remote OPA
-~/opt/opa run --server --addr=127.0.0.1:8181 policy/harborlight.rego fixtures/data.80k.json &
-JAVA_OPTS="-Dengine=remote -Dinputs=$(pwd)/fixtures/inputs.jsonl -Dout=$(pwd)/decisions.D.jsonl -Dremote.base=http://127.0.0.1:8181" /tmp/java-cli/bin/java-cli export
+# 4. D — Java + remote OPA (keep opa on PATH, or prefix with its full path)
+opa run --server --addr=127.0.0.1:8181 policy/harborlight.rego fixtures/data.80k.json &
+JAVA_OPTS="-Dengine=remote -Dinputs=$(pwd)/fixtures/inputs.jsonl -Dout=$(pwd)/decisions.D.jsonl -Dremote.base=http://127.0.0.1:8181" \
+  "$dist/bin/java-cli" export
+# Stop the server once the export completes: pkill -f "opa run --server"
 
-# 6. Disagreement check
-diff decisions.A.jsonl decisions.B.jsonl | wc -l   # ~1974 (987 mismatches × 2 diff lines)
-diff decisions.A.jsonl decisions.D.jsonl | wc -l   # 0
+# 5. Conformance check (A is the oracle)
+diff decisions.A.jsonl decisions.D.jsonl | wc -l   # 0 on today's toolchain
+diff decisions.A.jsonl decisions.B.jsonl | wc -l   # see note below
 
-# 7. Root-cause repro ladder
-# See repro/set-intersection/README.md and ISSUE.md.
+# 6. Latency bench — A and B
+./go-baseline/bin/go-baseline bench -calls 50000 -warmup 2000
+JAVA_OPTS="-Dcalls=50000 -Dwarmup=2000 -Dpolicy.wasm=$(pwd)/build/policy.wasm -Ddata.json=$(pwd)/fixtures/data.80k.json -Dinputs=$(pwd)/fixtures/inputs.jsonl" \
+  "$dist/bin/java-bench"
+
+# 7. Root-cause repro ladder for the B divergence (see note below).
+#    See repro/set-intersection/README.md and ISSUE.md.
 ```
+
+**Note on B's conformance on a fresh clone.** The original spike run
+recorded 987 mismatches in B (§1). On a from-scratch re-run of this repo
+on the same machine class (same committed policy / fixtures / Java code,
+same OPA v1.23.0, same Endive 1.2.0 / opa-java-wasm 2.1.1), the conformance
+check came back with **0 mismatches** (`diff decisions.A.jsonl
+decisions.B.jsonl` empty). The `repro/set-intersection/` ladder's step 6
+also no longer fires on a freshly built `policy.wasm`. The divergence as
+recorded in §1 and ISSUE.md is preserved as the historical observation
+and is **not currently reproducible** from this commit. If you reproduce
+it, please open an issue with the full command set and your wasm's
+`sha256sum` — that would narrow the trigger considerably.
 
 ---
