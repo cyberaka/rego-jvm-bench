@@ -1,16 +1,15 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # Measure RSS idle and under load for A, B.compile, and D (JVM + OPA server
-# separately and summed), at a single data scale. Portable enough to run
-# under bash as well — the arithmetic avoids the `(( n++ ))` form so
-# `set -e` does not kill sampling when a counter starts at zero, and the
-# layout lookups use POSIX-ish shapes.
+# separately and summed), at a single data scale. Runs under bash 3.2+
+# (macOS /bin/bash) and newer. The arithmetic avoids the `(( n++ ))` form so
+# `set -e` does not kill sampling when a counter starts at zero.
 #
 # Env:
 #   DATA_SCALE=80k|1m|10m    data document scale (default: 80k)
 #   SAMPLES=120              peak-sample count during load (default: 120 at ~0.25s cadence = ~30s)
 #   JVM_FLAGS=…              extra JVM flags (default: empty)
-#   RUN_CONTAINER=1          also run B.compile with container-like flags
-#                             (-Xmx256m -XX:+UseSerialGC)
+#   RUN_CONTAINER=1|0        also run B.compile with container-like flags
+#                             (-Xmx256m -XX:+UseSerialGC); default 1
 #   JAVA_HOME=…              path to a JDK; else `java` on PATH
 #   OPA=…                    path to the opa binary; else on PATH
 set -euo pipefail
@@ -32,6 +31,11 @@ POLICY_WASM=build/policy.wasm
 INPUTS=fixtures/inputs.jsonl
 SAMPLES=${SAMPLES:-120}
 JVM_FLAGS=${JVM_FLAGS:-}
+# Split JVM_FLAGS into separate arguments ("-Xmx64m -XX:+UseSerialGC" is two
+# flags, not one). The ${a[@]+...} form keeps bash 3.2 + `set -u` happy when
+# the array is empty.
+JVM_ARGS=()
+[[ -n $JVM_FLAGS ]] && read -r -a JVM_ARGS <<< "$JVM_FLAGS"
 
 [[ -f $DATA_PATH ]] || /usr/bin/python3 fixtures/gendata.py --scale "$DATA_SCALE"
 [[ -f $POLICY_WASM ]] || policy/build.sh
@@ -50,36 +54,63 @@ rm -f "$out"
 printf "# RSS bench, data scale=%s  samples_during_load=%s\n" "$DATA_SCALE" "$SAMPLES" >> "$out"
 printf "# fields: config state rss_kib_idle rss_kib_peak rss_kib_mean note\n" >> "$out"
 
+# rss PID -> RSS in KiB, or empty once the process has exited. `|| true`
+# matters: under `set -o pipefail` a failing ps would otherwise end the
+# caller's subshell and the sampler would report 0.
+rss() {
+    /bin/ps -o rss= -p "$1" 2>/dev/null | tr -d ' ' || true
+}
+
 # peakRss PID -> kib_peak kib_mean. The $((…)) assignments are used
 # everywhere because the `(( n++ ))` form exits non-zero when n was 0,
 # which `set -e` catches and silently ends the sampler.
 peakRss() {
-    local pid=$1 i=0 peak=0 sum=0 n=0 kb
+    local pid=$1 i=0 peak=0 sum=0 n=0 kb mean=0
     while [ "$i" -lt "$SAMPLES" ]; do
-        kb=$(/bin/ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ')
-        [[ -z $kb ]] && break
-        [ "$kb" -gt "$peak" ] && peak=$kb
+        kb=$(rss "$pid")
+        if [[ -z $kb ]]; then break; fi
+        if [ "$kb" -gt "$peak" ]; then peak=$kb; fi
         sum=$((sum + kb))
         n=$((n + 1))
         sleep 0.25
         i=$((i + 1))
     done
-    local mean=0
-    [ "$n" -gt 0 ] && mean=$((sum / n))
+    if [ "$n" -gt 0 ]; then mean=$((sum / n)); fi
     printf "%d %d\n" "$peak" "$mean"
+}
+
+# peakRssPair LEAD OTHER -> lead_peak lead_mean other_peak other_mean.
+# Samples both processes at the same instants while LEAD is alive, so the
+# OPA server is measured under the client's load, not after it.
+peakRssPair() {
+    local a=$1 b=$2 i=0 ka kb pa=0 sa=0 pb=0 sb=0 n=0 ma=0 mb=0
+    while [ "$i" -lt "$SAMPLES" ]; do
+        ka=$(rss "$a")
+        if [[ -z $ka ]]; then break; fi
+        kb=$(rss "$b")
+        kb=${kb:-0}
+        if [ "$ka" -gt "$pa" ]; then pa=$ka; fi
+        if [ "$kb" -gt "$pb" ]; then pb=$kb; fi
+        sa=$((sa + ka)); sb=$((sb + kb))
+        n=$((n + 1))
+        sleep 0.25
+        i=$((i + 1))
+    done
+    if [ "$n" -gt 0 ]; then ma=$((sa / n)); mb=$((sb / n)); fi
+    printf "%d %d %d %d\n" "$pa" "$ma" "$pb" "$mb"
 }
 
 # idleRss PID -> average of three 1s-apart samples.
 idleRss() {
     local pid=$1 sum=0 n=0 kb
     for _ in 1 2 3; do
-        kb=$(/bin/ps -o rss= -p "$pid" 2>/dev/null | tr -d ' ')
-        [[ -z $kb ]] && break
+        kb=$(rss "$pid")
+        if [[ -z $kb ]]; then break; fi
         sum=$((sum + kb))
         n=$((n + 1))
         sleep 1
     done
-    [ "$n" -eq 0 ] && { printf "0\n"; return; }
+    if [ "$n" -eq 0 ]; then printf "0\n"; return; fi
     printf "%d\n" "$((sum / n))"
 }
 
@@ -96,8 +127,7 @@ echo "  A idle=${A_IDLE}KiB  peak=${A_PEAK}KiB  mean=${A_MEAN}KiB"
 
 # ---------- B.compile ----------
 echo "=== B.compile (Java 25, flags: ${JVM_FLAGS:-defaults}) ==="
-# shellcheck disable=SC2086  # unquoted JVM_FLAGS is intentional for word splitting.
-"$JAVA" $JVM_FLAGS -cp "$cp" \
+"$JAVA" ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$cp" \
   -Dcalls=500000 -Dwarmup=2000 -Dmode=runtime-compile \
   -Dpolicy.wasm="$(pwd)/$POLICY_WASM" -Ddata.json="$(pwd)/$DATA_PATH" \
   -Dinputs="$(pwd)/$INPUTS" \
@@ -111,7 +141,7 @@ printf "B.compile.default single_thread %d %d %d JVM25-defaults,Endive-runtime-c
 echo "  B.compile idle=${B_IDLE}KiB  peak=${B_PEAK}KiB  mean=${B_MEAN}KiB"
 
 # ---------- B.compile, container-like flags ----------
-if [[ -n ${RUN_CONTAINER:-1} ]]; then
+if [[ ${RUN_CONTAINER:-1} == 1 ]]; then
     echo "=== B.compile (-Xmx256m -XX:+UseSerialGC) ==="
     "$JAVA" -Xmx256m -XX:+UseSerialGC -cp "$cp" \
       -Dcalls=500000 -Dwarmup=2000 -Dmode=runtime-compile \
@@ -134,8 +164,7 @@ OPA_BIN=${OPA:-$(command -v opa)} || { echo "opa not found" >&2; exit 2; }
 OPA_PID=$!
 sleep 1.5
 OPA_IDLE=$(idleRss "$OPA_PID")
-# shellcheck disable=SC2086
-"$JAVA" $JVM_FLAGS -cp "$cp" \
+"$JAVA" ${JVM_ARGS[@]+"${JVM_ARGS[@]}"} -cp "$cp" \
   -Dcalls=500000 -Dwarmup=2000 -Dengine=remote \
   -Dpolicy.wasm="$(pwd)/$POLICY_WASM" -Ddata.json="$(pwd)/$DATA_PATH" \
   -Dinputs="$(pwd)/$INPUTS" \
@@ -143,11 +172,10 @@ OPA_IDLE=$(idleRss "$OPA_PID")
 D_PID=$!
 sleep 2
 D_IDLE=$(idleRss "$D_PID")
-read D_PEAK D_MEAN <<< "$(peakRss "$D_PID")"
-read OPA_PEAK OPA_MEAN <<< "$(peakRss "$OPA_PID")"
+read D_PEAK D_MEAN OPA_PEAK OPA_MEAN <<< "$(peakRssPair "$D_PID" "$OPA_PID")"
 wait "$D_PID" 2>/dev/null || true
 kill "$OPA_PID" 2>/dev/null; wait 2>/dev/null || true
-printf "D.jvm single_thread %d %d %d java25-defaults,http-keepalive\n" "$D_IDLE" "$D_PEAK" "$D_MEAN" >> "$out"
+printf "D.jvm single_thread %d %d %d flags=%s,http-keepalive\n" "$D_IDLE" "$D_PEAK" "$D_MEAN" "${JVM_FLAGS:-defaults}" >> "$out"
 printf "D.opa single_thread %d %d %d opa-run-server\n" "$OPA_IDLE" "$OPA_PEAK" "$OPA_MEAN" >> "$out"
 printf "D.total single_thread %d %d %d sum(jvm+opa)\n" "$((D_IDLE+OPA_IDLE))" "$((D_PEAK+OPA_PEAK))" "$((D_MEAN+OPA_MEAN))" >> "$out"
 echo "  D.jvm    idle=${D_IDLE}KiB  peak=${D_PEAK}KiB  mean=${D_MEAN}KiB"
