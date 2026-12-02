@@ -1,5 +1,7 @@
 # rego-jvm-bench
 
+Provenance: a personal project built on invented data (the Harborlight demo policy); no employer code, schemas or data.
+
 **Can one Java decision core use real OPA, so the same authorization code runs centrally and as a sidecar, without a second implementation in Go?**
 
 This repo measures three ways to run the same Rego policy and checks every decision against OPA's Go engine as the reference.
