@@ -137,7 +137,7 @@ sleep 2    # JVM/Endive boot + warm
 B_IDLE=$(idleRss "$B_PID")
 read B_PEAK B_MEAN <<< "$(peakRss "$B_PID")"
 wait "$B_PID" 2>/dev/null || true
-printf "B.compile.default single_thread %d %d %d JVM25-defaults,Endive-runtime-compile\n" "$B_IDLE" "$B_PEAK" "$B_MEAN" >> "$out"
+printf "B.compile single_thread %d %d %d flags=%s,Endive-runtime-compile\n" "$B_IDLE" "$B_PEAK" "$B_MEAN" "${JVM_FLAGS:-defaults}" >> "$out"
 echo "  B.compile idle=${B_IDLE}KiB  peak=${B_PEAK}KiB  mean=${B_MEAN}KiB"
 
 # ---------- B.compile, container-like flags ----------
